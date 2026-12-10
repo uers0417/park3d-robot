@@ -1,0 +1,1481 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>巡检机器人 · 3D 仿真</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{width:100%;height:100%;overflow:hidden;background:#05070a;
+    font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#e8ecf2;
+    -webkit-user-select:none;user-select:none;touch-action:none}
+  canvas{display:block}
+  #vig{position:fixed;inset:0;pointer-events:none;z-index:5;
+    background:radial-gradient(ellipse at 50% 45%,rgba(0,0,0,0) 45%,rgba(0,0,0,.55) 100%)}
+  .card{position:fixed;z-index:10;background:rgba(9,13,19,.78);
+    border:1px solid rgba(120,150,180,.18);border-radius:12px;
+    backdrop-filter:blur(10px);box-shadow:0 8px 28px rgba(0,0,0,.45)}
+  #top{top:16px;left:16px;padding:12px 16px}
+  #top h1{font-size:15px;font-weight:600;letter-spacing:.6px}
+  #top p{font-size:11px;color:#7f90a3;margin-top:4px;letter-spacing:.3px}
+  #panel{top:16px;right:16px;padding:12px 14px;min-width:196px}
+  .row{display:flex;justify-content:space-between;align-items:center;
+    font-size:12px;padding:3px 0;color:#93a3b5}
+  .row b{font-weight:600;color:#e6eef8;font-variant-numeric:tabular-nums}
+  .risk0{color:#4ad08a!important}.risk1{color:#d8c24a!important}
+  .risk2{color:#e8944a!important}.risk3{color:#e85a5a!important}
+  #progwrap{margin-top:8px;height:4px;border-radius:3px;background:rgba(255,255,255,.1);overflow:hidden}
+  #prog{height:100%;width:0;background:linear-gradient(90deg,#2f7d5a,#4ad08a);transition:width .3s}
+  #logbox{bottom:86px;left:16px;padding:10px 14px;max-width:min(560px,52vw);
+    font-size:11.5px;line-height:1.75;color:#9db0c4;max-height:170px;overflow:hidden}
+  #logbox .li{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.55}
+  #logbox .li:first-child{opacity:1;color:#d8e6f4}
+  #logbox .t{color:#5f7288;margin-right:6px}
+  #logbox .w{color:#e8a05a}#logbox .e{color:#e85a5a}
+  #bar{position:fixed;left:0;right:0;bottom:0;padding:12px 16px 16px;z-index:20;
+    display:flex;gap:9px;align-items:center;justify-content:center;flex-wrap:wrap;
+    background:linear-gradient(to top,rgba(4,6,9,.94),rgba(4,6,9,0))}
+  button{font:inherit;font-size:12.5px;padding:8px 15px;border-radius:20px;cursor:pointer;
+    border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);
+    color:#dbe4ef;backdrop-filter:blur(8px);transition:.16s}
+  button:hover{background:rgba(255,255,255,.13)}
+  button.on{background:#2f7d5a;border-color:#46a97c;color:#fff}
+  #tag{position:fixed;left:50%;top:16px;transform:translateX(-50%);z-index:10;
+    font-size:12px;color:#8fa2b6;letter-spacing:1px}
+  #tag b{color:#4ad08a}
+</style>
+</head>
+<body>
+<div id="vig"></div>
+<div class="card" id="top">
+  <h1>B2 层 · 智能巡检机器人</h1>
+  <p>激光 SLAM · 多传感器融合定位 · 异常检测与自主巡逻</p>
+</div>
+<div class="card" id="panel">
+  <div class="row"><span>行为状态</span><b id="st-state">定时巡逻</b></div>
+  <div class="row"><span>风险等级</span><b id="st-risk" class="risk0">0 · 正常</b></div>
+  <div class="row"><span>行驶速度</span><b id="st-speed">1.30 m/s</b></div>
+  <div class="row"><span>电量</span><b id="st-batt">92%</b></div>
+  <div class="row"><span>巡检点</span><b id="st-poi">P01</b></div>
+  <div class="row"><span>停放车辆</span><b id="st-cars">—</b></div>
+  <div id="progwrap"><div id="prog"></div></div>
+</div>
+<div class="card" id="logbox"><div id="loglist"></div></div>
+<div id="tag">仿真时间 <b id="simt">0.0</b> s</div>
+<div id="bar">
+  <button id="bPlay" class="on">暂停</button>
+  <button id="bSpeed">1×</button>
+  <button id="bCam" class="on">跟随视角</button>
+  <button id="bLamp">灯光增强</button>
+  <button id="bFull">全屏</button>
+</div>
+<script src="three147.min.js"></script>
+<script>
+/* ============ 基础 ============ */
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05070a);
+scene.fog = new THREE.FogExp2(0x0a0e14, 0.0135);
+
+const renderer = new THREE.WebGLRenderer({antialias:true, powerPreference:'high-performance'});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputEncoding = THREE.sRGBEncoding;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.66;
+document.body.appendChild(renderer.domElement);
+
+const camera = new THREE.PerspectiveCamera(50, innerWidth/innerHeight, 0.08, 240);
+const EYE = 1.58;
+
+/* ============ 程序化纹理 ============ */
+function cv(size, fn){
+  const c=document.createElement('canvas'); c.width=c.height=size;
+  fn(c.getContext('2d'), size);
+  const t=new THREE.CanvasTexture(c);
+  t.wrapS=t.wrapT=THREE.RepeatWrapping;
+  t.anisotropy=8;
+  return t;
+}
+// 混凝土地面
+const texFloor = cv(512,(g,s)=>{
+  g.fillStyle='#3b3f45'; g.fillRect(0,0,s,s);
+  for(let i=0;i<26000;i++){
+    const v=Math.random();
+    g.fillStyle='rgba('+(v>.5?'255,255,255':'0,0,0')+','+(Math.random()*0.045)+')';
+    g.fillRect(Math.random()*s, Math.random()*s, 2, 2);
+  }
+  // 大块斑驳
+  for(let i=0;i<40;i++){
+    const x=Math.random()*s, y=Math.random()*s, r=40+Math.random()*110;
+    const gr=g.createRadialGradient(x,y,0,x,y,r);
+    gr.addColorStop(0,'rgba(0,0,0,0.05)'); gr.addColorStop(1,'rgba(0,0,0,0)');
+    g.fillStyle=gr; g.beginPath(); g.arc(x,y,r,0,7); g.fill();
+  }
+  // 伸缩缝
+  g.strokeStyle='rgba(0,0,0,0.28)'; g.lineWidth=3;
+  g.beginPath(); g.moveTo(0,0); g.lineTo(s,0); g.moveTo(0,0); g.lineTo(0,s); g.stroke();
+});
+texFloor.repeat.set(14,10);
+
+// 黄黑警示条
+const texWarn = cv(128,(g,s)=>{
+  g.fillStyle='#d8b423'; g.fillRect(0,0,s,s);
+  g.fillStyle='#17181a';
+  g.save(); g.translate(0,0); g.rotate(-Math.PI/4);
+  for(let i=-s;i<s*2;i+=44){ g.fillRect(i,-s,22,s*3); }
+  g.restore();
+});
+texWarn.repeat.set(1,1);
+
+// 车底假阴影
+const texShadow = cv(128,(g,s)=>{
+  const gr=g.createRadialGradient(s/2,s/2,0,s/2,s/2,s/2);
+  gr.addColorStop(0,'rgba(0,0,0,0.62)');
+  gr.addColorStop(0.55,'rgba(0,0,0,0.30)');
+  gr.addColorStop(1,'rgba(0,0,0,0)');
+  g.fillStyle=gr; g.fillRect(0,0,s,s);
+});
+
+// 地面粗糙度（湿润斑驳）
+const texFloorRough = cv(512,(g,s)=>{
+  g.fillStyle='#a8a8a8'; g.fillRect(0,0,s,s);
+  for(let i=0;i<7000;i++){
+    const v=Math.random();
+    g.fillStyle='rgba('+(v>0.5?'255,255,255':'70,70,70')+','+(Math.random()*0.22)+')';
+    g.fillRect(Math.random()*s, Math.random()*s, 8+Math.random()*34, 8+Math.random()*34);
+  }
+  for(let i=0;i<26;i++){
+    const x=Math.random()*s, y=Math.random()*s, r=30+Math.random()*90;
+    const gr=g.createRadialGradient(x,y,0,x,y,r);
+    gr.addColorStop(0,'rgba(96,96,96,0.35)'); gr.addColorStop(1,'rgba(96,96,96,0)');
+    g.fillStyle=gr; g.beginPath(); g.arc(x,y,r,0,7); g.fill();
+  }
+});
+texFloorRough.repeat.set(14,10);
+
+// 油污 / 水渍贴花
+const texStain = cv(256,(g,s)=>{
+  const gr=g.createRadialGradient(s/2,s/2,0,s/2,s/2,s/2);
+  gr.addColorStop(0,'rgba(8,9,11,0.55)');
+  gr.addColorStop(0.55,'rgba(8,9,11,0.24)');
+  gr.addColorStop(1,'rgba(8,9,11,0)');
+  g.fillStyle=gr; g.beginPath(); g.ellipse(s/2,s/2,s*0.46,s*0.30,0,0,7); g.fill();
+});
+
+// 灯管光晕
+const texGlow = cv(128,(g,s)=>{
+  const gr=g.createRadialGradient(s/2,s/2,0,s/2,s/2,s/2);
+  gr.addColorStop(0,'rgba(255,247,228,0.90)');
+  gr.addColorStop(0.30,'rgba(255,241,214,0.34)');
+  gr.addColorStop(1,'rgba(255,236,204,0)');
+  g.fillStyle=gr; g.fillRect(0,0,s,s);
+});
+
+/* ============ 环境反射（车漆质感） ============ */
+function makeEnvMap(){
+  const faces=[];
+  for(let i=0;i<6;i++){
+    const c=document.createElement('canvas'); c.width=c.height=128;
+    const g=c.getContext('2d');
+    const grd=g.createLinearGradient(0,0,0,128);
+    grd.addColorStop(0,'#31363f'); grd.addColorStop(0.5,'#171a20'); grd.addColorStop(1,'#0b0d11');
+    g.fillStyle=grd; g.fillRect(0,0,128,128);
+    if(i===2){ // 顶面：灯带
+      g.fillStyle='rgba(255,242,214,0.30)'; g.fillRect(0,26,128,14);
+      g.fillStyle='rgba(255,242,214,0.16)'; g.fillRect(0,54,128,8);
+    }
+    if(i===3){ // 底面
+      g.fillStyle='rgba(0,0,0,0.5)'; g.fillRect(0,0,128,128);
+    }
+    faces.push(c);
+  }
+  const t=new THREE.CubeTexture(faces);
+  t.needsUpdate=true; t.encoding=THREE.sRGBEncoding;
+  return t;
+}
+scene.environment = makeEnvMap();
+
+/* ============ 尺寸 ============ */
+const W = 58, D = 40;            // 场地 x / z
+const H_CEIL = 3.0;
+const SLOT_W = 2.5, SLOT_D = 5.0;
+
+/* ============ 材质 ============ */
+const mFloor = new THREE.MeshStandardMaterial({map:texFloor, roughnessMap:texFloorRough, color:0x8a9098, roughness:0.93, metalness:0.02, envMapIntensity:0.12});
+const mWall  = new THREE.MeshStandardMaterial({color:0x4a4e55, roughness:0.9});
+const mCeil  = new THREE.MeshStandardMaterial({color:0x2c2f34, roughness:0.95});
+const mBeam  = new THREE.MeshStandardMaterial({color:0x3a3e45, roughness:0.9});
+const mPillar= new THREE.MeshStandardMaterial({color:0x6a6f77, roughness:0.85});
+const mWarn  = new THREE.MeshStandardMaterial({map:texWarn, roughness:0.7});
+const mLine  = new THREE.MeshStandardMaterial({color:0xc3c8ce, roughness:0.75, emissive:0x0d0e10});
+const mPipeR = new THREE.MeshStandardMaterial({color:0x8f2f2a, roughness:0.6, metalness:0.3});
+const mPipeG = new THREE.MeshStandardMaterial({color:0x5d6b72, roughness:0.55, metalness:0.5});
+const mLamp  = new THREE.MeshStandardMaterial({color:0xfff6e6, emissive:0xfff4dd, emissiveIntensity:1.7});
+const mGreen = new THREE.MeshStandardMaterial({color:0x1f6b3f, emissive:0x1f8f4e, emissiveIntensity:1.1, roughness:0.5});
+
+/* ============ 地面 / 顶 / 墙 ============ */
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(W, D), mFloor);
+floor.rotation.x = -Math.PI/2;
+scene.add(floor);
+
+const ceil = new THREE.Mesh(new THREE.PlaneGeometry(W, D), mCeil);
+ceil.rotation.x = Math.PI/2;
+ceil.position.y = H_CEIL;
+scene.add(ceil);
+
+function wall(w,h,x,y,z,ry){
+  const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,0.3), mWall);
+  m.position.set(x,y,z); m.rotation.y=ry||0; scene.add(m); return m;
+}
+wall(W,H_CEIL,0,H_CEIL/2,-D/2);
+wall(W,H_CEIL,0,H_CEIL/2, D/2);
+wall(D,H_CEIL,-W/2,H_CEIL/2,0,Math.PI/2);
+// 右侧墙留坡道口
+wall(D/2-5,H_CEIL,W/2,H_CEIL/2,-D/4-2.5,Math.PI/2);
+wall(D/2-5,H_CEIL,W/2,H_CEIL/2, D/4+2.5,Math.PI/2);
+wall(0.3,1.0,W/2,H_CEIL-0.5,0,Math.PI/2);
+
+/* ============ 车位排 + 车道 ============ */
+const ROWS = [
+  {z:-15.5, dir: 1},   // 排 A 车头朝 +z
+  {z:-3.5,  dir: 1},   // 排 B
+  {z: 8.5,  dir:-1},   // 排 C
+];
+const LANES = [-9.5, 2.5];   // 通道中心 z
+
+// 车位白线
+const lineGeoX = new THREE.BoxGeometry(0.09, 0.012, SLOT_D);
+const lineGeoZ = new THREE.BoxGeometry(SLOT_W, 0.012, 0.09);
+const nSlotX = 20;
+for(const row of ROWS){
+  for(let i=0;i<=nSlotX;i++){
+    const x = -W/2 + 2 + i*SLOT_W;
+    const l = new THREE.Mesh(lineGeoX, mLine);
+    l.position.set(x, 0.007, row.z);
+    scene.add(l);
+  }
+  // 前后端线
+  for(const dz of [-SLOT_D/2, SLOT_D/2]){
+    const l=new THREE.Mesh(lineGeoZ, mLine);
+    l.scale.x = nSlotX*SLOT_W/1;
+    l.position.set(-W/2+2+nSlotX*SLOT_W/2, 0.007, row.z+dz);
+    scene.add(l);
+  }
+}
+
+/* ============ 柱子 ============ */
+const pillars = [];
+for(const px of [-24,-16,-8,0,8,16,24]){
+  for(const pz of [-12.2, 5.2]){
+    const g = new THREE.Group();
+    const p = new THREE.Mesh(new THREE.BoxGeometry(0.9,H_CEIL,0.9), mPillar);
+    p.position.y = H_CEIL/2; g.add(p);
+    const w = new THREE.Mesh(new THREE.BoxGeometry(0.94,0.9,0.94), mWarn);
+    w.position.y = 0.45; g.add(w);
+    // 柱编号牌
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.5,0.3,0.02), new THREE.MeshStandardMaterial({color:0x1d2024, roughness:0.7}));
+    plate.position.set(0, 1.9, 0.47); g.add(plate);
+    g.position.set(px, 0, pz);
+    const psh = new THREE.Mesh(new THREE.PlaneGeometry(2.8,2.8),
+      new THREE.MeshBasicMaterial({map:texShadow, transparent:true, depthWrite:false, opacity:0.75}));
+    psh.rotation.x = -Math.PI/2; psh.position.set(px, 0.012, pz);
+    scene.add(psh);
+    scene.add(g); pillars.push(g);
+  }
+}
+
+/* ============ 顶梁 / 管线 / 灯 ============ */
+for(let x=-W/2+4; x<=W/2-4; x+=8){
+  const b = new THREE.Mesh(new THREE.BoxGeometry(0.5,0.45,D), mBeam);
+  b.position.set(x, H_CEIL-0.22, 0);
+  scene.add(b);
+}
+// 消防管 + 桥架
+for(const pz of [-13.5, 6.6]){
+  const p = new THREE.Mesh(new THREE.CylinderGeometry(0.09,0.09,W,10), mPipeR);
+  p.rotation.z = Math.PI/2; p.position.set(0, H_CEIL-0.62, pz); scene.add(p);
+}
+for(const pz of [-12.0, 7.8]){
+  const t = new THREE.Mesh(new THREE.BoxGeometry(W,0.16,0.42), mPipeG);
+  t.position.set(0, H_CEIL-0.55, pz); scene.add(t);
+}
+
+// 灯管 + 点光
+const lamps = [];
+for(const lz of LANES){
+  for(let x=-W/2+6; x<=W/2-6; x+=6){
+    const l = new THREE.Mesh(new THREE.BoxGeometry(1.5,0.07,0.22), mLamp);
+    l.position.set(x, H_CEIL-0.30, lz);
+    scene.add(l); lamps.push(l);
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map:texGlow, transparent:true, opacity:0.34, depthWrite:false,
+      blending:THREE.AdditiveBlending}));
+    halo.scale.set(3.4,1.5,1);
+    halo.position.set(x, H_CEIL-0.30, lz);
+    scene.add(halo);
+  }
+}
+// 少量点光（性能考虑）
+const keyLights = [];
+for(let x=-W/2+9; x<=W/2-9; x+=9){
+  for(const lz of LANES){
+    const pl = new THREE.PointLight(0xffdfae, 3.2, 15.5, 1.95);
+    pl.position.set(x, H_CEIL-0.45, lz);
+    scene.add(pl); keyLights.push(pl);
+  }
+}
+scene.add(new THREE.HemisphereLight(0x8b9ab4, 0x24262a, 0.36));
+scene.add(new THREE.AmbientLight(0xdde8f5, 0.11));
+
+/* ============ 地面导向箭头 ============ */
+const texArrow = cv(128,(g,sz)=>{
+  g.clearRect(0,0,sz,sz);
+  g.fillStyle='rgba(228,232,238,0.85)';
+  g.beginPath();
+  g.moveTo(sz*0.5, sz*0.08);
+  g.lineTo(sz*0.86, sz*0.46);
+  g.lineTo(sz*0.63, sz*0.46);
+  g.lineTo(sz*0.63, sz*0.94);
+  g.lineTo(sz*0.37, sz*0.94);
+  g.lineTo(sz*0.37, sz*0.46);
+  g.lineTo(sz*0.14, sz*0.46);
+  g.closePath(); g.fill();
+});
+const mArrow = new THREE.MeshBasicMaterial({map:texArrow, transparent:true, depthWrite:false, opacity:0.9});
+LANES.forEach((lz, li)=>{
+  for(let x=-W/2+10; x<=W/2-10; x+=16){
+    const a = new THREE.Mesh(new THREE.PlaneGeometry(0.85,2.0), mArrow);
+    a.rotation.x = -Math.PI/2;
+    // 通道 0 东行(+x)，通道 1 西行(-x)
+    a.rotation.z = li===0 ? -Math.PI/2 : Math.PI/2;
+    a.position.set(x, 0.015, lz);
+    scene.add(a);
+  }
+});
+
+/* ============ 减速带 ============ */
+for(const lz of LANES){
+  for(const x of [-W/2+16, W/2-16]){
+    const b = new THREE.Mesh(new THREE.BoxGeometry(0.45,0.10,5.2), mWarn);
+    b.position.set(x, 0.05, lz);
+    scene.add(b);
+  }
+}
+
+/* ============ 消防设施 ============ */
+function fireBox(x,z,ry){
+  const g=new THREE.Group();
+  const box=new THREE.Mesh(new THREE.BoxGeometry(1.1,0.85,0.35),
+    new THREE.MeshStandardMaterial({color:0x8e2b22, roughness:0.6, metalness:0.2}));
+  box.position.y=1.0; g.add(box);
+  const glass=new THREE.Mesh(new THREE.PlaneGeometry(0.9,0.6),
+    new THREE.MeshStandardMaterial({color:0x7fa8c0, roughness:0.1, metalness:0.5, transparent:true, opacity:0.55}));
+  glass.position.set(0,1.0,0.18); g.add(glass);
+  g.position.set(x,0,z); g.rotation.y=ry||0;
+  scene.add(g);
+}
+fireBox(-W/2+0.25, -4.0, Math.PI/2);
+fireBox(-W/2+0.25, 10.5, Math.PI/2);
+fireBox(W/2-0.25, -14.0, -Math.PI/2);
+
+/* ============ 出口标识 / 坡道 ============ */
+function exitSign(x,y,z,ry){
+  const g=new THREE.Group();
+  const b=new THREE.Mesh(new THREE.BoxGeometry(1.5,0.45,0.08), mGreen);
+  g.add(b);
+  const c=document.createElement('canvas'); c.width=256; c.height=80;
+  const ct=c.getContext('2d');
+  ct.fillStyle='#0d5c33'; ct.fillRect(0,0,256,80);
+  ct.fillStyle='#eafff2'; ct.font='bold 46px sans-serif'; ct.textAlign='center';
+  ct.fillText('出口  EXIT',128,56);
+  const t=new THREE.CanvasTexture(c);
+  const p=new THREE.Mesh(new THREE.PlaneGeometry(1.5,0.45), new THREE.MeshBasicMaterial({map:t}));
+  p.position.z=0.05; g.add(p);
+  g.position.set(x,y,z); g.rotation.y=ry||0;
+  scene.add(g);
+}
+exitSign(0, 2.55, D/2-0.2, Math.PI);
+exitSign(-W/2+0.2, 2.55, -6, Math.PI/2);
+
+// 坡道（右侧开口处向上）
+const rampMat = new THREE.MeshStandardMaterial({color:0x4c5057, roughness:0.9});
+const ramp = new THREE.Mesh(new THREE.BoxGeometry(6, 0.4, 12), rampMat);
+ramp.position.set(W/2+2.6, 1.1, 0);
+ramp.rotation.z = -0.16;
+scene.add(ramp);
+const skyGlow = new THREE.Mesh(new THREE.PlaneGeometry(6, 12),
+  new THREE.MeshBasicMaterial({color:0xa8ccea, transparent:true, opacity:0.34}));
+skyGlow.rotation.x = -Math.PI/2;
+skyGlow.position.set(W/2+2.4, 2.05, 0);
+scene.add(skyGlow);
+// 开口处的天光面（朝内）
+const skyDoor = new THREE.Mesh(new THREE.PlaneGeometry(10, 2.6),
+  new THREE.MeshBasicMaterial({color:0x9fc0dc, transparent:true, opacity:0.55}));
+skyDoor.rotation.y = -Math.PI/2;
+skyDoor.position.set(W/2-0.12, 1.5, 0);
+scene.add(skyDoor);
+const skyLight = new THREE.PointLight(0xbcd8f0, 9, 22, 1.6);
+skyLight.position.set(W/2-1.5, 2.2, 0);
+scene.add(skyLight);
+
+/* ============ 车辆（程序化低模，多种车型） ============ */
+const shadowGeo = new THREE.PlaneGeometry(1,1);
+const shadowMat = new THREE.MeshBasicMaterial({map:texShadow, transparent:true, depthWrite:false});
+
+// ===== 车身侧视轮廓（含轮拱凹槽）=====
+function carProfile(L, H, kind){
+  const hw = L/2, yb = 0.24, k = H/1.45;
+  const aPil = hw - 1.06, roofF = hw - 1.72;
+  const roofR = -hw + 1.16, cPil = -hw + 0.60;
+  const V2 = (x,y)=>new THREE.Vector2(x,y);
+  const waist = 0.86*k;
+
+  const bodyCtrl = [
+    V2(hw-0.18, 0.30*k), V2(hw-0.07, 0.44*k), V2(hw-0.05, 0.58*k),
+    V2(hw-0.11, 0.71*k), V2(hw-0.34, 0.80*k), V2(hw-0.64, waist),
+    V2(aPil, waist), V2(cPil, waist),
+    V2(-hw+0.36, waist), V2(-hw+0.16, 0.90*k), V2(-hw+0.05, 0.83*k),
+    V2(-hw, 0.52*k), V2(-hw, 0.32*k)
+  ];
+  const bs = new THREE.Shape(new THREE.SplineCurve(bodyCtrl).getPoints(56));
+  const fx = hw-1.00, rx = -hw+0.98, r = 0.52*k;
+  bs.lineTo(rx-r, yb);
+  bs.absarc(rx, yb, r, Math.PI, 0, true);
+  bs.lineTo(fx-r, yb);
+  bs.absarc(fx, yb, r, Math.PI, 0, true);
+  bs.closePath();
+
+  const cabCtrl = [
+    V2(aPil, waist-0.03), V2(aPil, 0.94*k), V2(aPil-0.24, 1.11*k),
+    V2(roofF+0.10, 1.34*k), V2(roofF, 1.41*k), V2(roofF-0.34, 1.452*k),
+    V2(roofR+0.34, 1.452*k), V2(roofR, 1.43*k), V2(roofR-0.26, 1.26*k),
+    V2(cPil+0.14, 1.05*k), V2(cPil, 0.98*k), V2(cPil, waist-0.03)
+  ];
+  const cs = new THREE.Shape(new THREE.SplineCurve(cabCtrl).getPoints(48));
+  cs.closePath();
+
+  return {shape:bs, cabShape:cs, k, aPil, roofF, roofR, cPil, fx, rx, r, waist};
+}
+
+const glassMat = new THREE.MeshPhysicalMaterial({color:0x1b2733, roughness:0.06, metalness:0.62, envMapIntensity:2.6, clearcoat:1.0, clearcoatRoughness:0.03, side:THREE.DoubleSide});
+const tyreMat  = new THREE.MeshStandardMaterial({color:0x0a0c0f, roughness:0.96, metalness:0.0});
+const rimMat   = new THREE.MeshStandardMaterial({color:0x9aa1a9, roughness:0.28, metalness:0.92, envMapIntensity:1.2});
+const rimDark  = new THREE.MeshStandardMaterial({color:0x24282e, roughness:0.55, metalness:0.7});
+const headMat  = new THREE.MeshStandardMaterial({color:0xfffdf5, emissive:0xfff6e2, emissiveIntensity:2.4, roughness:0.15, metalness:0.1});
+const tailMat  = new THREE.MeshStandardMaterial({color:0x4a0a0a, emissive:0xd42020, emissiveIntensity:1.6, roughness:0.25});
+const trimMat  = new THREE.MeshStandardMaterial({color:0x12151a, roughness:0.72, metalness:0.25});
+const chromeMat= new THREE.MeshStandardMaterial({color:0xb8bfc6, roughness:0.18, metalness:1.0, envMapIntensity:1.4});
+const plateMat = new THREE.MeshStandardMaterial({color:0xe2e6ea, roughness:0.45});
+
+const TYPES = ['sedan','sedan','suv','suv','mpv','suv'];
+const SPECS = {
+  sedan:{len:4.50, wid:1.82, h:1.44, wheel:0.33},
+  suv:  {len:4.74, wid:1.90, h:1.70, wheel:0.39},
+  mpv:  {len:4.86, wid:1.88, h:1.74, wheel:0.35},
+};
+
+function buildCar(type, colorHex){
+  const S = SPECS[type];
+  const g = new THREE.Group();
+  const paint = new THREE.MeshPhysicalMaterial({
+    color:colorHex, roughness:0.24, metalness:0.62,
+    clearcoat:1.0, clearcoatRoughness:0.06, envMapIntensity:1.35});
+  g.userData.paint = paint;
+
+  const P = carProfile(S.len, S.h, type);
+  const k = P.k, wid = S.wid, L = S.len;
+
+  // 1) 主车身（挤出 + 倒角）
+  const bodyGeo = new THREE.ExtrudeGeometry(P.shape, {
+    depth: wid-0.14, bevelEnabled:true, bevelSize:0.07, bevelThickness:0.07,
+    bevelSegments:2, curveSegments:10, steps:1});
+  bodyGeo.translate(0, 0, -(wid-0.14)/2);
+  bodyGeo.rotateY(-Math.PI/2);
+  const body = new THREE.Mesh(bodyGeo, paint);
+  g.add(body);
+
+  const cabW = wid*0.84;
+  const cabGeo = new THREE.ExtrudeGeometry(P.cabShape, {
+    depth: cabW-0.10, bevelEnabled:true, bevelSize:0.05, bevelThickness:0.05,
+    bevelSegments:2, curveSegments:12, steps:1});
+  cabGeo.translate(0, 0, -(cabW-0.10)/2);
+  cabGeo.rotateY(-Math.PI/2);
+  g.add(new THREE.Mesh(cabGeo, paint));
+
+  // 2) 侧窗（前门 / 后门两块 + B 柱）
+  const wF = new THREE.Shape();
+  wF.moveTo(P.aPil+0.04, 1.03*k);
+  wF.lineTo(P.roofF+0.12, 1.32*k);
+  wF.lineTo(0.14, 1.35*k);
+  wF.lineTo(0.14, 1.03*k);
+  wF.closePath();
+  const wR = new THREE.Shape();
+  wR.moveTo(0.05, 1.03*k);
+  wR.lineTo(0.05, 1.35*k);
+  wR.lineTo(P.roofR-0.10, 1.34*k);
+  wR.lineTo(P.cPil+0.04, 1.06*k);
+  wR.closePath();
+  const gF = new THREE.ShapeGeometry(wF); gF.rotateY(-Math.PI/2);
+  const gR = new THREE.ShapeGeometry(wR); gR.rotateY(-Math.PI/2);
+  const wxg = wid*0.42 + 0.058;
+  for(const dx of [-1,1]){
+    const a = new THREE.Mesh(gF, glassMat); a.position.x = dx*wxg; g.add(a);
+    const b = new THREE.Mesh(gR, glassMat); b.position.x = dx*wxg; g.add(b);
+    const bp = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.33*k, 0.085), trimMat);
+    bp.position.set(dx*(wxg-0.004), 1.19*k, 0.095); g.add(bp);
+  }
+  // 3.5) 侧裙
+  for(const dx of [-1,1]){
+    const skirt = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.095, Math.abs(P.fx-P.rx)*0.84), trimMat);
+    skirt.position.set(dx*(wid/2 + 0.026), 0.305, (P.fx+P.rx)/2);
+    g.add(skirt);
+  }
+
+  // 4) 车顶饰条
+  const roofTrim = new THREE.Mesh(new THREE.BoxGeometry(wid*0.40, 0.014, Math.abs(P.roofR-P.roofF)*0.62), trimMat);
+  roofTrim.position.set(0, 1.458*k + 0.058, (P.roofF+P.roofR)/2);
+  g.add(roofTrim);
+
+  // 5) 轮组（轮胎 + 轮毂 + 辐条）
+  const R = S.wheel;
+  const tg = new THREE.CylinderGeometry(R, R, 0.235, 26);
+  const rg = new THREE.CylinderGeometry(R*0.66, R*0.66, 0.245, 22);
+  const hubG = new THREE.CylinderGeometry(R*0.22, R*0.22, 0.255, 14);
+  for(const [dx,dz] of [[1,1],[1,-1],[-1,1],[-1,-1]]){
+    const wx = dx*(wid/2 + 0.020), wz = dz>0 ? P.fx : P.rx;
+    const t = new THREE.Mesh(tg, tyreMat);
+    t.rotation.z = Math.PI/2; t.position.set(wx, R, wz); g.add(t);
+    const r = new THREE.Mesh(rg, rimMat);
+    r.rotation.z = Math.PI/2; r.position.set(wx + dx*0.078, R, wz); g.add(r);
+    const hb = new THREE.Mesh(hubG, rimDark);
+    hb.rotation.z = Math.PI/2; hb.position.set(wx + dx*0.118, R, wz); g.add(hb);
+    for(let a=0;a<5;a++){
+      const sp = new THREE.Mesh(new THREE.BoxGeometry(0.028, R*1.10, 0.030), rimMat);
+      sp.rotation.z = Math.PI/2;
+      sp.rotation.x = a*Math.PI*2/5;
+      sp.position.set(wx + dx*0.103, R, wz);
+      g.add(sp);
+    }
+  }
+
+  // 5b) 轮眉
+  const archGeo = new THREE.TorusGeometry(P.r+0.015, 0.030, 6, 20, Math.PI);
+  archGeo.rotateY(Math.PI/2);
+  for(const dx of [-1,1]){
+    for(const wz of [P.fx, P.rx]){
+      const ar = new THREE.Mesh(archGeo, trimMat);
+      ar.position.set(dx*(wid/2+0.074), 0.24, wz);
+      g.add(ar);
+    }
+  }
+
+  // 6) 灯组
+  const noseZ = L/2 - 0.02;
+  for(const dx of [-1,1]){
+    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.11, 0.05), headMat);
+    hl.position.set(dx*(wid/2-0.44), 0.72*k, L/2 + 0.015);
+    hl.rotation.y = dx*0.05; g.add(hl);
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.10, 0.045), tailMat);
+    tl.position.set(dx*(wid/2-0.42), 0.78*k, -L/2 - 0.015); g.add(tl);
+  }
+  // 7) 格栅 / 下唇 / 车牌
+  const grille = new THREE.Mesh(new THREE.BoxGeometry(wid*0.42, 0.13*k, 0.05), trimMat);
+  grille.position.set(0, 0.52*k, L/2 + 0.005); g.add(grille);
+  const gBar = new THREE.Mesh(new THREE.BoxGeometry(wid*0.44, 0.018, 0.06), chromeMat);
+  gBar.position.set(0, 0.61*k, L/2 + 0.012); g.add(gBar);
+  const lip = new THREE.Mesh(new THREE.BoxGeometry(wid*0.90, 0.09, 0.10), trimMat);
+  lip.position.set(0, 0.28, L/2 + 0.02); g.add(lip);
+  const lip2 = lip.clone(); lip2.position.z = -L/2 - 0.02; g.add(lip2);
+  const pb = new THREE.Mesh(new THREE.BoxGeometry(0.50, 0.12, 0.03), plateMat);
+  pb.position.set(0, 0.40*k, L/2 + 0.02); g.add(pb);
+  const pb2 = pb.clone(); pb2.position.z = -L/2 - 0.02; g.add(pb2);
+  // 8) 后视镜 + 门把手 + 门缝
+  for(const dx of [-1,1]){
+    const m = new THREE.Mesh(new THREE.BoxGeometry(0.20,0.075,0.10), trimMat);
+    m.position.set(dx*(wid/2+0.135), 0.99*k, P.aPil+0.14); g.add(m);
+    const mArm = new THREE.Mesh(new THREE.BoxGeometry(0.06,0.03,0.04), trimMat);
+    mArm.position.set(dx*(wid/2+0.08), 0.98*k, P.aPil+0.14); g.add(mArm);
+    const hdl = new THREE.Mesh(new THREE.BoxGeometry(0.03,0.035,0.20), chromeMat);
+    hdl.position.set(dx*(wid/2+0.078), 0.80*k, 0.10); g.add(hdl);
+    const hdl2 = hdl.clone(); hdl2.position.z = -0.85; g.add(hdl2);
+    const seam = new THREE.Mesh(new THREE.BoxGeometry(0.012,0.30*k,0.012), trimMat);
+    seam.position.set(dx*(wid/2+0.074), 0.66*k, 0.42); g.add(seam);
+    const belt = new THREE.Mesh(new THREE.BoxGeometry(0.014,0.022,L*0.72), chromeMat);
+    belt.position.set(dx*(wid/2+0.076), 0.84*k, 0); g.add(belt);
+  }
+  return g;
+}
+
+function mergeGeos(geos){
+  let vc=0, ic=0;
+  for(const g of geos){
+    vc += g.attributes.position.count;
+    ic += g.index ? g.index.count : g.attributes.position.count;
+  }
+  const pos=new Float32Array(vc*3), nor=new Float32Array(vc*3);
+  const idx = vc>65000 ? new Uint32Array(ic) : new Uint16Array(ic);
+  let vo=0, io=0;
+  for(const g of geos){
+    pos.set(g.attributes.position.array, vo*3);
+    nor.set(g.attributes.normal.array, vo*3);
+    if(g.index){
+      const a=g.index.array;
+      for(let i=0;i<a.length;i++) idx[io++]=a[i]+vo;
+    } else {
+      for(let i=0;i<g.attributes.position.count;i++) idx[io++]=i+vo;
+    }
+    vo += g.attributes.position.count;
+  }
+  const out=new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(pos,3));
+  out.setAttribute('normal', new THREE.BufferAttribute(nor,3));
+  out.setIndex(new THREE.BufferAttribute(idx,1));
+  out.computeBoundingSphere();
+  return out;
+}
+
+const PALETTE = [0x8e2f2f,0x1c3054,0x24272c,0xa9adb4,0x1f4234,0x5a5d63,
+                 0x6b3a20,0x101317,0x7c848d,0x47212f,0x274257,0x8a8378];
+let carCount = 0;
+function placeCars(){
+  const shared = new Map();   // 材质 -> 几何数组（跨车合并）
+  for(let r=0;r<ROWS.length;r++){
+    const row = ROWS[r];
+    for(let i=0;i<nSlotX;i++){
+      if(Math.random() < 0.42) continue;
+      const type = TYPES[(Math.random()*TYPES.length)|0];
+      const col  = PALETTE[(Math.random()*PALETTE.length)|0];
+      const car  = buildCar(type, col);
+      const S = SPECS[type];
+      const x = -W/2 + 2 + i*SLOT_W + SLOT_W/2;
+      const zOff = row.dir>0 ? -0.28 : 0.28;
+      car.position.set(x + (Math.random()-0.5)*0.18, 0, row.z + zOff);
+      car.rotation.y = (row.dir>0 ? 0 : Math.PI) + (Math.random()-0.5)*0.035;
+      car.updateMatrixWorld(true);
+
+      const paint = car.userData.paint;
+      car.traverse(o=>{
+        if(!o.isMesh) return;
+        const g = o.geometry.clone().applyMatrix4(o.matrixWorld);
+        const mat = o.material;
+        if(mat === paint){
+          scene.add(new THREE.Mesh(g, mat));      // 车身漆面：每车独立颜色
+        } else {
+          if(!shared.has(mat)) shared.set(mat, []);
+          shared.get(mat).push(g);
+        }
+      });
+      carCount++;
+
+      const sh = new THREE.Mesh(shadowGeo, shadowMat);
+      sh.rotation.x = -Math.PI/2;
+      sh.scale.set(S.wid*1.7, S.len*1.25, 1);
+      sh.position.set(x, 0.011, row.z + zOff);
+      scene.add(sh);
+    }
+  }
+  // 共享材质合并成少量 draw call
+  for(const [mat, geos] of shared){
+    scene.add(new THREE.Mesh(mergeGeos(geos), mat));
+  }
+  const _sc=document.getElementById('st-cars'); if(_sc) _sc.textContent = carCount + ' 辆';
+}
+
+
+/* ============ 机器人模型 ============ */
+function boxM(w,h,d,mat,x,y,z,parent){
+  const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d), mat);
+  m.position.set(x||0,y||0,z||0); (parent||robot).add(m); return m;
+}
+const mBotDark = new THREE.MeshStandardMaterial({color:0x22262c, roughness:0.55, metalness:0.55});
+const mBotBody = new THREE.MeshPhysicalMaterial({color:0x6d757e, roughness:0.34, metalness:0.45, clearcoat:0.8, clearcoatRoughness:0.10, envMapIntensity:1.0});
+const mBotAcc  = new THREE.MeshStandardMaterial({color:0x2f7d5a, roughness:0.5, metalness:0.3, emissive:0x0d3a26, emissiveIntensity:0.8});
+const mBotGlass= new THREE.MeshStandardMaterial({color:0x0a0f14, roughness:0.1, metalness:0.8});
+const mBotLidar= new THREE.MeshStandardMaterial({color:0x14181e, roughness:0.35, metalness:0.7});
+
+const robot = new THREE.Group();
+scene.add(robot);
+
+// 底盘
+boxM(0.78,0.10,1.02, mBotDark, 0,0.16,0);
+// 车身
+boxM(0.70,0.22,0.92, mBotBody, 0,0.33,0);
+// 前部斜罩
+const nose = new THREE.Mesh(new THREE.BoxGeometry(0.64,0.16,0.30), mBotBody);
+nose.position.set(0,0.44,0.36); nose.rotation.x = -0.22; robot.add(nose);
+// 侧裙灯带
+for(const dx of [-1,1]){
+  const s = new THREE.Mesh(new THREE.BoxGeometry(0.03,0.05,0.80), mBotAcc);
+  s.position.set(dx*0.355,0.30,0); robot.add(s);
+}
+// 轮子
+const wgeo = new THREE.CylinderGeometry(0.15,0.15,0.10,20);
+for(const [dx,dz] of [[1,1],[1,-1],[-1,1],[-1,-1]]){
+  const w = new THREE.Mesh(wgeo, mBotDark);
+  w.rotation.z = Math.PI/2;
+  w.position.set(dx*0.36, 0.15, dz*0.34);
+  robot.add(w);
+}
+// 激光雷达（底座 + 旋转头）
+const lidarBase = new THREE.Mesh(new THREE.CylinderGeometry(0.10,0.11,0.05,20), mBotLidar);
+lidarBase.position.set(0,0.47,-0.05); robot.add(lidarBase);
+const lidarHead = new THREE.Mesh(new THREE.CylinderGeometry(0.085,0.085,0.09,20), mBotDark);
+lidarHead.position.set(0,0.54,-0.05); robot.add(lidarHead);
+const lidarWin = new THREE.Mesh(new THREE.CylinderGeometry(0.088,0.088,0.035,20),
+  new THREE.MeshStandardMaterial({color:0x0e2a1e, emissive:0x1f8f5a, emissiveIntensity:1.6, roughness:0.3}));
+lidarWin.position.set(0,0.545,-0.05); robot.add(lidarWin);
+// 云台相机（可转动 / 可前伸 / 带补光灯）
+const camHead = new THREE.Group();
+camHead.position.set(0,0.50,0.26);
+robot.add(camHead);
+const gimbal = new THREE.Mesh(new THREE.CylinderGeometry(0.06,0.06,0.05,16), mBotDark);
+gimbal.position.set(0,0,0.02); camHead.add(gimbal);
+const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.035,0.035,0.06,16), mBotGlass);
+lens.position.set(0,0.02,0.07); lens.rotation.x = Math.PI/2; camHead.add(lens);
+const lensGlowMat = new THREE.MeshBasicMaterial({color:0x9dffd8, transparent:true, opacity:0.95, depthWrite:false});
+const lensGlow = new THREE.Mesh(new THREE.CircleGeometry(0.030,18), lensGlowMat);
+lensGlow.position.set(0,0.02,0.101); camHead.add(lensGlow);
+const flashMat = new THREE.MeshBasicMaterial({color:0xffffff, transparent:true, opacity:0, depthWrite:false});
+const flashDisc = new THREE.Mesh(new THREE.CircleGeometry(0.045,16), flashMat);
+flashDisc.position.set(0,0.02,0.105); camHead.add(flashDisc);
+const flashLight = new THREE.PointLight(0xffffff, 0, 4.0, 2);
+flashLight.position.set(0,0.02,0.16); camHead.add(flashLight);
+// 警示灯
+const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.05,14,12),
+  new THREE.MeshStandardMaterial({color:0x3a0d0d, emissive:0xff3b2f, emissiveIntensity:2.4, roughness:0.3}));
+beacon.position.set(0,0.62,-0.28); robot.add(beacon);
+// 天线
+const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.008,0.008,0.26,8), mBotDark);
+ant.position.set(0.22,0.58,-0.34); robot.add(ant);
+// 机器人地面光斑
+const glowTex = cv(128,(g,s)=>{
+  const gr=g.createRadialGradient(s/2,s/2,0,s/2,s/2,s/2);
+  gr.addColorStop(0,'rgba(120,220,180,0.30)');
+  gr.addColorStop(1,'rgba(120,220,180,0)');
+  g.fillStyle=gr; g.fillRect(0,0,s,s);
+});
+const botGlow = new THREE.Mesh(new THREE.PlaneGeometry(2.6,3.2),
+  new THREE.MeshBasicMaterial({map:glowTex, transparent:true, depthWrite:false, blending:THREE.AdditiveBlending}));
+botGlow.rotation.x = -Math.PI/2; botGlow.position.y = 0.02; scene.add(botGlow);
+
+// 机器人阴影
+const botShadow = new THREE.Mesh(new THREE.PlaneGeometry(1.6,1.9),
+  new THREE.MeshBasicMaterial({map:texShadow, transparent:true, depthWrite:false, opacity:0.9}));
+botShadow.rotation.x = -Math.PI/2; botShadow.position.y = 0.015; scene.add(botShadow);
+
+/* ============ 激光扫描可视化 ============ */
+const LIDAR_R = 7.0;
+const scanFanMat = new THREE.MeshBasicMaterial({color:0x4dffb0, transparent:true, opacity:0.10,
+  side:THREE.DoubleSide, depthWrite:false, blending:THREE.AdditiveBlending});
+const scanFan = new THREE.Mesh(new THREE.CircleGeometry(LIDAR_R, 48, 0, 0.55), scanFanMat);
+scanFan.rotation.x = -Math.PI/2; scanFan.position.y = 0.52; robot.add(scanFan);
+
+// 点云环（落在“障碍”上的感觉）
+const NRAY = 200;
+const rayGeo = new THREE.BufferGeometry();
+const rayPos = new Float32Array(NRAY*3);
+rayGeo.setAttribute('position', new THREE.BufferAttribute(rayPos,3));
+const rayPts = new THREE.Points(rayGeo, new THREE.PointsMaterial({
+  color:0x7dffc8, size:0.085, transparent:true, opacity:0.95,
+  depthWrite:false, blending:THREE.AdditiveBlending, sizeAttenuation:true}));
+robot.add(rayPts);
+// 扫描线（从雷达中心向外）
+const sweepGeo = new THREE.BufferGeometry();
+const sweepPos = new Float32Array(2*3);
+sweepGeo.setAttribute('position', new THREE.BufferAttribute(sweepPos,3));
+const sweepLine = new THREE.Line(sweepGeo, new THREE.LineBasicMaterial({
+  color:0x8affd0, transparent:true, opacity:0.9}));
+robot.add(sweepLine);
+
+/* ============ 巡检点 ============ */
+const POI_DEFS = [
+  {id:'P01', x:-24, z:-9.5},
+  {id:'P14', x:-4,  z:-9.5},
+  {id:'P05', x:14,  z:-9.5},
+  {id:'P18', x:6,   z:2.5},
+  {id:'P09', x:-10, z:2.5},
+];
+function makeLabel(text){
+  const c=document.createElement('canvas'); c.width=256; c.height=96;
+  const g=c.getContext('2d');
+  g.fillStyle='rgba(8,12,18,0.82)'; g.roundRect(6,6,244,84,14); g.fill();
+  g.strokeStyle='rgba(120,220,180,0.55)'; g.lineWidth=3; g.stroke();
+  g.fillStyle='#8affd0'; g.font='bold 46px sans-serif'; g.textAlign='center';
+  g.fillText(text,128,64);
+  const t=new THREE.CanvasTexture(c); t.encoding=THREE.sRGBEncoding;
+  const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:t, transparent:true, depthWrite:false}));
+  sp.scale.set(0.66,0.25,1);
+  return sp;
+}
+const pois = POI_DEFS.map(d=>{
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.52,0.62,40),
+    new THREE.MeshBasicMaterial({color:0x8899aa, transparent:true, opacity:0.7, side:THREE.DoubleSide, depthWrite:false}));
+  ring.rotation.x = -Math.PI/2; ring.position.set(d.x,0.022,d.z); scene.add(ring);
+  const inner = new THREE.Mesh(new THREE.CircleGeometry(0.50,32),
+    new THREE.MeshBasicMaterial({color:0x2f7d5a, transparent:true, opacity:0.10, depthWrite:false}));
+  inner.rotation.x = -Math.PI/2; inner.position.set(d.x,0.021,d.z); scene.add(inner);
+  const lb = makeLabel(d.id); lb.position.set(d.x,2.18,d.z); scene.add(lb);
+  return {def:d, ring, inner, label:lb, done:false, alarm:false};
+});
+
+/* ============ 巡检路径线 ============ */
+const ROUTE = [
+  {x:-24,  z:-10.6, stop:2.0, label:'P01', ev:'P01 主入口消防通道正常', risk:0},
+  {x:-4,   z:-10.6, stop:1.8, label:'P14', ev:'P14 检测到积水 0.8 m²，风险等级 2', risk:2},
+  {x:14,   z:-10.6, stop:2.0, label:'P05', ev:'P05 消防通道被纸箱占用，绕行取证', risk:2},
+  {x:24,   z:-10.6, stop:0},
+  {x:26.5, z:-3.0, stop:0},
+  {x:24,   z:3.6,  stop:0},
+  {x:6,    z:3.6,  stop:2.0, label:'P18', ev:'P18 死角车位排无异常', risk:0},
+  {x:-10,  z:3.6,  stop:4.0, label:'P09', ev:'P09 烟雾浓度超阈值，风险等级 3', risk:3},
+  {x:-24,  z:2.5,  stop:0},
+  {x:-26.5,z:-3.5, stop:0},
+];
+const pathPts = ROUTE.map(p=> new THREE.Vector3(p.x, 0.03, p.z));
+pathPts.push(pathPts[0].clone());
+const pathLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pathPts),
+  new THREE.LineBasicMaterial({color:0x3fa877, transparent:true, opacity:0.30}));
+scene.add(pathLine);
+
+/* ============ 场景事件物：积水 / 纸箱 / 烟雾 ============ */
+// 积水
+function makePuddleTex(){
+  const c=document.createElement('canvas'); c.width=512; c.height=512;
+  const x=c.getContext('2d');
+  const g=x.createRadialGradient(256,256,24,256,256,252);
+  g.addColorStop(0,   'rgba(7,12,17,0.97)');
+  g.addColorStop(0.55,'rgba(10,17,24,0.95)');
+  g.addColorStop(0.80,'rgba(19,29,39,0.88)');
+  g.addColorStop(0.93,'rgba(40,52,64,0.52)');
+  g.addColorStop(1,   'rgba(54,66,78,0)');
+  x.fillStyle=g; x.beginPath(); x.ellipse(256,256,250,188,0,0,6.283); x.fill();
+  x.save(); x.beginPath(); x.ellipse(256,256,250,188,0,0,6.283); x.clip();
+  for(const row of [[146,16,0.50],[198,11,0.34],[300,13,0.42]]){
+    const yy=row[0], hh=row[1], aa=row[2];
+    const lg=x.createLinearGradient(0,yy-8,0,yy+hh+8);
+    lg.addColorStop(0,'rgba(255,251,238,0)');
+    lg.addColorStop(0.5,'rgba(255,251,238,'+aa+')');
+    lg.addColorStop(1,'rgba(255,251,238,0)');
+    x.fillStyle=lg; x.fillRect(36,yy-8,440,hh+16);
+  }
+  x.strokeStyle='rgba(205,222,240,0.20)'; x.lineWidth=2.2;
+  for(const r of [56,90,124]){ x.beginPath(); x.ellipse(300,248,r,r*0.70,0,0,6.283); x.stroke(); }
+  x.restore();
+  const t=new THREE.CanvasTexture(c); t.anisotropy=4; return t;
+}
+const water = new THREE.Mesh(new THREE.PlaneGeometry(2.9, 2.0),
+  new THREE.MeshBasicMaterial({map:makePuddleTex(), transparent:true, opacity:0.98, depthWrite:false}));
+water.rotation.x = -Math.PI/2;
+water.position.set(-5.7, 0.017, -12.05);
+scene.add(water);
+
+// 湿痕（水洼外扩散的深色）
+const wet = new THREE.Mesh(new THREE.CircleGeometry(1.0, 48),
+  new THREE.MeshBasicMaterial({map:texStain, transparent:true, opacity:0.85, depthWrite:false}));
+wet.rotation.x = -Math.PI/2; wet.scale.set(1.65,1.15,1);
+wet.position.set(-5.7, 0.012, -12.05);
+scene.add(wet);
+
+// 水面灯管倒影
+const waterGlint = new THREE.Mesh(new THREE.PlaneGeometry(1,1),
+  new THREE.MeshBasicMaterial({map:texGlow, transparent:true, opacity:0.85,
+    depthWrite:false, blending:THREE.AdditiveBlending}));
+waterGlint.rotation.x = -Math.PI/2;
+waterGlint.scale.set(1.95, 0.95, 1);
+waterGlint.position.set(-5.7, 0.019, -12.3);
+scene.add(waterGlint);
+
+// 波纹环
+const ripples = [];
+for(let i=0;i<2;i++){
+  const rp = new THREE.Mesh(new THREE.RingGeometry(0.30, 0.36, 48),
+    new THREE.MeshBasicMaterial({color:0xbfd8e8, transparent:true, opacity:0.30,
+      side:THREE.DoubleSide, depthWrite:false, blending:THREE.AdditiveBlending}));
+  rp.rotation.x = -Math.PI/2;
+  rp.position.set(-5.7, 0.020, -7.9);
+  rp.userData.ph = i*0.5;
+  scene.add(rp); ripples.push(rp);
+}
+
+// 纸箱堆
+const mCarton = new THREE.MeshStandardMaterial({color:0xa9783f, roughness:0.85});
+const mCarton2 = new THREE.MeshStandardMaterial({color:0x8f6333, roughness:0.85});
+function carton(w,h,d,x,y,z,ry,mat){
+  const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d), mat||mCarton);
+  m.position.set(x,y,z); m.rotation.y=ry||0; m.castShadow=true; scene.add(m); return m;
+}
+carton(0.85,0.62,0.65, 13.2,0.31,-11.15, 0.12);
+carton(0.62,0.50,0.55, 14.1,0.25,-11.05, -0.25, mCarton2);
+carton(0.55,0.42,0.50, 13.5,0.83,-11.10, 0.35, mCarton2);
+// 警示锥
+const coneMat = new THREE.MeshStandardMaterial({color:0xd4622a, roughness:0.7});
+const cone = new THREE.Mesh(new THREE.ConeGeometry(0.20,0.62,16), coneMat);
+cone.position.set(12.2,0.31,-10.1); scene.add(cone);
+const coneBase = new THREE.Mesh(new THREE.BoxGeometry(0.42,0.05,0.42), coneMat);
+coneBase.position.set(12.2,0.03,-10.1); scene.add(coneBase);
+
+// 烟雾
+const smokeGroup = new THREE.Group();
+smokeGroup.position.set(-9.6, 0.15, 3.2);
+scene.add(smokeGroup);
+const smokeTex = cv(128,(g,sz)=>{
+  const gr=g.createRadialGradient(sz/2,sz/2,0,sz/2,sz/2,sz/2);
+  gr.addColorStop(0,'rgba(122,132,146,0.88)');
+  gr.addColorStop(0.40,'rgba(134,144,158,0.52)');
+  gr.addColorStop(1,'rgba(150,162,178,0)');
+  g.fillStyle=gr; g.fillRect(0,0,sz,sz);
+});
+const puffs=[];
+for(let i=0;i<13;i++){
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+    map:smokeTex, transparent:true, opacity:0.88, depthWrite:false}));
+  const sc = 1.7+Math.random()*1.3;
+  sp.scale.set(sc,sc,1);
+  sp.position.set((Math.random()-0.5)*1.5, 0.30+Math.random()*1.9, (Math.random()-0.5)*1.5);
+  sp.userData.ph = Math.random()*6.28;
+  sp.userData.base = 0.88;
+  smokeGroup.add(sp); puffs.push(sp);
+}
+// 烟雾告警光
+const smokeLight = new THREE.PointLight(0xff6a3d, 0, 7, 2);
+smokeLight.position.set(-9.6, 1.2, 3.2);
+scene.add(smokeLight);
+
+/* ============ 行人 ============ */
+function buildPerson(shirt, pants, hairCol){
+  const g = new THREE.Group();
+  const mS = new THREE.MeshStandardMaterial({color:shirt, roughness:0.88});
+  const mP = new THREE.MeshStandardMaterial({color:pants, roughness:0.92});
+  const mK = new THREE.MeshStandardMaterial({color:0xc79a78, roughness:0.72});
+  const mH = new THREE.MeshStandardMaterial({color:hairCol||0x241d1a, roughness:0.9});
+  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.150, 0.30, 4, 10), mS);
+  torso.position.y = 1.18; g.add(torso);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.100, 14, 12), mK);
+  head.position.y = 1.555; g.add(head);
+  const hair = new THREE.Mesh(new THREE.SphereGeometry(0.103, 14, 10, 0, 6.283, 0, 1.15), mH);
+  hair.position.y = 1.568; g.add(hair);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.045,0.050,0.09,10), mK);
+  neck.position.y = 1.465; g.add(neck);
+  const legs = [], arms = [];
+  for(const dx of [-1,1]){
+    const pv = new THREE.Group(); pv.position.set(dx*0.085, 0.88, 0);
+    const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.070, 0.66, 4, 8), mP);
+    leg.position.y = -0.40; pv.add(leg);
+    const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.096,0.062,0.185), mH);
+    shoe.position.set(0,-0.828,0.030); pv.add(shoe);
+    g.add(pv); legs.push(pv);
+    const pa = new THREE.Group(); pa.position.set(dx*0.196, 1.390, 0);
+    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.046, 0.50, 4, 8), mS);
+    arm.position.y = -0.29; pa.add(arm);
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.050, 10, 8), mK);
+    hand.position.y = -0.55; pa.add(hand);
+    g.add(pa); arms.push(pa);
+  }
+  g.userData.legs = legs; g.userData.arms = arms;
+  return g;
+}
+
+const OBS_AVOID = [
+  {x:-5.7,  z:-12.05, r:1.3, label:'water'},
+  {x:13.6,  z:-11.1, r:1.7, label:'carton'},
+  {x:-9.6,  z:  3.2, r:1.6, label:'smoke'},
+];
+const OBS_BY_LABEL = {
+  P14:{x:-5.7, z:-12.05, y:0.05, pitch:0.95},
+  P05:{x:13.6, z:-11.1, y:0.55, pitch:0.42},
+  P09:{x:-9.6, z:  3.2, y:0.30, pitch:0.40},
+};
+
+const PED_DEFS = [
+  {x:-14, x0:-19, x1:17, z:-12.55, spd:1.18, dir: 1, shirt:0x36527d, pants:0x22262e},
+  {x: 13, x0: 17, x1:-17, z: 4.95, spd:0.96, dir:-1, shirt:0x8a3b38, pants:0x2a2b31},
+  {x: -3, x0:-15, x1:15, z:-12.85, spd:1.34, dir: 1, shirt:0x2f6b4c, pants:0x1e242c},
+  {x:  6, x0: 14, x1:-18, z: 5.15, spd:1.06, dir:-1, shirt:0xa8863a, pants:0x2b2f38},
+  {x:2.0, x0:-11.6, x1:-7.9, z:-11.6, spd:0.80, dir:1, axis:'z', shirt:0x2d5f73, pants:0x1f232a},
+];
+const peds = PED_DEFS.map(d=>{
+  const obj = buildPerson(d.shirt, d.pants);
+  obj.position.set(d.x, 0, d.z);
+  obj.rotation.y = d.dir>0 ? Math.PI/2 : -Math.PI/2;
+  scene.add(obj);
+  const sh = new THREE.Mesh(new THREE.PlaneGeometry(0.85,0.85),
+    new THREE.MeshBasicMaterial({map:texShadow, transparent:true, depthWrite:false, opacity:0.55}));
+  sh.rotation.x = -Math.PI/2; sh.position.set(d.x, 0.014, d.z); scene.add(sh);
+  return {...d, obj, sh, phase: Math.random()*6.28};
+});
+
+/* ============ 行驶车辆 ============ */
+const movers = [];
+function addMover(laneZ, dir, speed, color){
+  const car = buildCar('sedan', color);
+  car.rotation.y = dir>0 ? Math.PI/2 : -Math.PI/2;
+  scene.add(car);
+  const sh = new THREE.Mesh(new THREE.PlaneGeometry(2.4,4.6),
+    new THREE.MeshBasicMaterial({map:texShadow, transparent:true, depthWrite:false, opacity:0.75}));
+  sh.rotation.x = -Math.PI/2; scene.add(sh);
+  movers.push({obj:car, sh, x: dir>0 ? -W/2+4 : W/2-4, z:laneZ, dir, speed});
+}
+addMover(-8.15, 1, 3.6, 0x2b4a6e);
+addMover( 1.45, -1, 3.1, 0x8f2f2f);
+
+/* ============ 状态机 ============ */
+let ri = 0, phase = 'move', stopTimer = 0, stopTotal = 0, curTgt = {};
+let dodgeSmooth = 0;
+let speedMul = 1, playing = true, camMode = 'follow', freeze = false;
+let risk = 0, batt = 92, simT = 0;
+const BASE_SPEED = 1.30;
+const robotPos = new THREE.Vector3(ROUTE[0].x, 0, ROUTE[0].z);
+let heading = Math.PI/2;
+let curSpeed = 0;
+let sweepAngle = 0;
+let lastAvoidLog = -99;
+const logs = [];
+const logList = document.getElementById('loglist');
+
+function addLog(msg, level){
+  const t = simT.toFixed(1);
+  logs.unshift({t, msg, level:level||''});
+  if(logs.length>6) logs.pop();
+  logList.innerHTML = logs.map((l,i)=>
+    `<div class="li"><span class="t">${l.t}s</span><span class="${l.level}">${l.msg}</span></div>`).join('');
+}
+function setState(s){ document.getElementById('st-state').textContent = s; }
+function setRisk(r){
+  risk = r;
+  const el = document.getElementById('st-risk');
+  const names = ['正常','注意','告警','严重'];
+  el.textContent = r + ' · ' + names[r];
+  el.className = 'risk'+r;
+}
+
+/* ============ 相机 ============ */
+const camTarget = new THREE.Vector3();
+const camPos = new THREE.Vector3();
+const tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3();
+
+function updateCamera(dt){
+  const fwd = new THREE.Vector3(Math.sin(heading),0,Math.cos(heading));
+  if(camMode==='follow'){
+    tmpA.copy(robotPos).addScaledVector(fwd,-3.5);
+    tmpA.y = 1.80;
+    tmpA.x = Math.max(-W/2+1.2, Math.min(W/2-1.2, tmpA.x));
+    tmpA.z = Math.max(-D/2+1.2, Math.min(D/2-1.2, tmpA.z));
+    camera.position.lerp(tmpA, 1-Math.pow(0.001, dt));
+    tmpB.copy(robotPos).addScaledVector(fwd, 6.2); tmpB.y = 0.58;
+    camTarget.lerp(tmpB, 1-Math.pow(0.002, dt));
+    camera.lookAt(camTarget);
+  } else if(camMode==='fpv'){
+    tmpA.copy(robotPos).addScaledVector(fwd, 0.42); tmpA.y = 0.66;
+    camera.position.lerp(tmpA, 1-Math.pow(0.0001, dt));
+    tmpB.copy(robotPos).addScaledVector(fwd, 9.0); tmpB.y = 0.62;
+    camTarget.lerp(tmpB, 1-Math.pow(0.0002, dt));
+    camera.lookAt(camTarget);
+  } else {
+    tmpA.set(robotPos.x*0.55, 27, robotPos.z*0.55 + 12);
+    camera.position.lerp(tmpA, 1-Math.pow(0.004, dt));
+    tmpB.copy(robotPos); tmpB.y = 0;
+    camTarget.lerp(tmpB, 1-Math.pow(0.004, dt));
+    camera.lookAt(camTarget);
+  }
+}
+
+/* ============ 主循环 ============ */
+const clock = new THREE.Clock();
+let lampBoost = false;
+
+function animate(){
+  requestAnimationFrame(animate);
+  const raw = Math.min(clock.getDelta(), 0.05);
+  const dt = freeze ? (window.__stepDt || 0)
+                    : (playing ? (window.__fixedDt || raw * speedMul) : 0);
+  if(freeze) window.__stepDt = 0;
+
+  // ---- 沿路线推进 ----
+  const tgt = ROUTE[ri];
+  const dx = tgt.x - robotPos.x, dz = tgt.z - robotPos.z;
+  const dist = Math.hypot(dx, dz);
+  // 绕行时横向有偏移，用纵向到位判定，避免卡在目标点前
+  const reached = (Math.abs(tgt.x - robotPos.x) < 0.60 && Math.abs(tgt.z - robotPos.z) < 2.4);
+
+  if(phase === 'move'){
+    if(!reached){
+      // ---- 行人 / 车辆避让 ----
+      let avoid = 1;
+      const fx2 = Math.sin(heading), fz2 = Math.cos(heading);
+      const chk = (px,pz)=>{
+        const dxp = px-robotPos.x, dzp = pz-robotPos.z;
+        const along   = dxp*fx2 + dzp*fz2;              // 前方距离
+        const lateral = Math.abs(dxp*fz2 - dzp*fx2);    // 横向偏移
+        if(along > 0.1 && along < 4.2 && lateral < 0.95){
+          avoid = Math.min(avoid, 0.20);
+        }
+      };
+      peds.forEach(p=>chk(p.obj.position.x, p.obj.position.z));
+      movers.forEach(m=>chk(m.obj.position.x, m.obj.position.z));
+      if(avoid < 1){
+        if(simT - lastAvoidLog > 4){ lastAvoidLog = simT; addLog('前方检测到行人/车辆，减速避让', 'w'); }
+        setState('减速避让');
+      } else if(lastAvoidLog > 0 && simT - lastAvoidLog > 1.5){
+        lastAvoidLog = 0; setState('定时巡逻');
+      }
+      // ---- 实时重规划：把瞄准点侧向偏移，偏移量低通平滑（不抽搐）----
+      let nearObs = false, offZ = 0;
+      const toTx = tgt.x - robotPos.x, toTz = tgt.z - robotPos.z;
+      const tl = Math.hypot(toTx, toTz) || 1;
+      const ux = toTx/tl, uz = toTz/tl;          // 指向目标的单位向量（稳定，不受朝向摆动影响）
+      for(const ob of OBS_AVOID){
+        const ox = ob.x - robotPos.x, oz = ob.z - robotPos.z;
+        const od = Math.hypot(ox, oz);
+        if(od > ob.r + 6.5) continue;
+        const ahead = ox*ux + oz*uz;             // 沿目标方向的前方距离
+        if(ahead < -1.5) continue;               // 已过去，不再绕
+        nearObs = true;
+        const w = Math.min(1, Math.max(0, (ahead + 1.5) / 1.5));  // 只随前进单调变化，无反馈抖动
+        const sgn = (robotPos.z >= ob.z) ? 1 : -1;                // 锁定一侧，不跨中线
+        offZ += sgn * (ob.r + 1.05) * w;
+      }
+      offZ = Math.max(-0.95, Math.min(0.92, offZ));
+      dodgeSmooth += (offZ - dodgeSmooth) * Math.min(1, dt*1.9);
+      if(Math.abs(dodgeSmooth) > 0.03){
+        if(!nearObs) setState('绕行避障');
+        if(simT - lastAvoidLog > 5){ lastAvoidLog = simT; addLog('前方积水/障碍物，实时重规划路线绕行', 'w'); }
+      }
+      const aimZ = tgt.z + dodgeSmooth;
+      const adx = tgt.x - robotPos.x, adz = aimZ - robotPos.z;
+      const adist = Math.hypot(adx, adz) || 0.0001;
+      const step = Math.min(BASE_SPEED*avoid*dt, adist);
+      robotPos.x += adx/adist*step;
+      robotPos.z += adz/adist*step;
+      curSpeed = BASE_SPEED;
+      const want = Math.atan2(adx, adz);
+      let diff = ((want - heading + Math.PI*3) % (Math.PI*2)) - Math.PI;
+      heading += diff * Math.min(1, dt*4.5);
+      if(tgt.stop===0 && reached){ setState('定时巡逻'); }
+    } else {
+      // 到点
+      if(tgt.ev){
+        addLog(tgt.ev, tgt.risk>=3?'e':(tgt.risk>=2?'w':''));
+        if(tgt.risk>0) setRisk(tgt.risk);
+        const poi = pois.find(p=>p.def.id===tgt.label);
+        if(poi){
+          poi.done = true;
+          poi.ring.material.color.setHex(tgt.risk>=3?0xe85a5a:(tgt.risk>=2?0xe8944a:0x4ad08a));
+          poi.inner.material.color.setHex(tgt.risk>=3?0xe85a5a:(tgt.risk>=2?0xe8944a:0x4ad08a));
+        }
+        if(tgt.risk>=3){
+          setState('紧急上报');
+          setTimeout(()=>{ if(playing) addLog('已上报指挥台：请求人工接管','e'); }, 900);
+        } else if(tgt.risk>=2){
+          setState(tgt.label==='P05'?'绕行取证':'重点复查');
+        } else {
+          setState('定时巡逻');
+        }
+      }
+      phase = 'stop'; stopTimer = tgt.stop || 0.35; stopTotal = stopTimer; curTgt = tgt;
+      curSpeed = 0;
+    }
+  } else {
+    curSpeed = 0;
+    stopTimer -= dt;
+    // ---- 取证动作：云台转向 → 前伸 → 补光拍照 → 收回 ----
+    if(stopTotal > 1.0){
+      const p = Math.min(1, Math.max(0, 1 - stopTimer/stopTotal));
+      const ob = OBS_BY_LABEL[curTgt.label];
+      let ty = 0, tp = 0.30;
+      if(ob){
+        ty = Math.atan2(ob.x-robotPos.x, ob.z-robotPos.z) - heading;
+        while(ty >  Math.PI) ty -= Math.PI*2;
+        while(ty < -Math.PI) ty += Math.PI*2;
+        tp = ob.pitch;
+      }
+      camHead.rotation.y += (ty - camHead.rotation.y) * Math.min(1, dt*7);
+      camHead.rotation.x += (tp - camHead.rotation.x) * Math.min(1, dt*7);
+      const ext = (p>0.18 && p<0.80) ? Math.sin((p-0.18)/0.62*Math.PI) : 0;
+      camHead.position.z = 0.26 + ext*0.15;
+      let f = 0;
+      if(p>0.32 && p<0.82){ f = Math.sin((p-0.32)/0.50*Math.PI*7) > 0.25 ? 1 : 0; }
+      flashLight.intensity = f*5.0;
+      flashMat.opacity = f*0.95;
+    }
+    if(stopTimer <= 0){
+      flashLight.intensity = 0; flashMat.opacity = 0;
+      camHead.rotation.y = 0; camHead.rotation.x = 0; camHead.position.z = 0.26;
+      ri = (ri+1) % ROUTE.length;
+      phase = 'move';
+      if(ROUTE[ri].label) document.getElementById('st-poi').textContent = ROUTE[ri].label;
+    }
+  }
+
+  // ---- 机器人位姿 ----
+  robot.position.copy(robotPos);
+  robot.rotation.y = heading;
+
+  // ---- 经过积水/障碍物：云台转向 + 前伸 + 补光拍照（边走边取证）----
+  let evTgt = null, evD = 99;
+  for(const ob of OBS_AVOID){
+    const d = Math.hypot(ob.x-robotPos.x, ob.z-robotPos.z);
+    if(d < 4.4 && d < evD){ evD = d; evTgt = ob; }
+  }
+  if(evTgt && phase === 'move'){
+    let ty = Math.atan2(evTgt.x-robotPos.x, evTgt.z-robotPos.z) - heading;
+    while(ty >  Math.PI) ty -= Math.PI*2;
+    while(ty < -Math.PI) ty += Math.PI*2;
+    camHead.rotation.y += (ty - camHead.rotation.y) * Math.min(1, dt*5.5);
+    camHead.rotation.x += (0.58 - camHead.rotation.x) * Math.min(1, dt*5.5);
+    camHead.position.z = 0.26 + Math.sin(Math.min(1,(4.4-evD)/3.4)*Math.PI)*0.15;
+    const ph = (simT*1.7)%1;
+    const f = (evD < 3.5 && ph < 0.26) ? 1 : 0;
+    flashLight.intensity = f*7.0;
+    flashMat.opacity = f*0.95;
+    lensGlowMat.color.setHex(f ? 0xffffff : 0x9dffd8);
+    lensGlowMat.opacity = f ? 1.0 : 0.95;
+    lensGlow.scale.setScalar(1 + f*0.55);
+    setState('绕行取证');
+    if(!evTgt._done){
+      evTgt._done = true;
+      const nm = evTgt.label==='water'?'积水':(evTgt.label==='carton'?'纸箱障碍':'烟雾');
+      addLog('云台对准'+nm+'，补光拍照取证完成','e');
+    }
+  } else {
+    camHead.rotation.y += (0 - camHead.rotation.y) * Math.min(1, dt*4);
+    camHead.rotation.x += (0 - camHead.rotation.x) * Math.min(1, dt*4);
+    if(phase !== 'stop'){ camHead.position.z = 0.26; flashLight.intensity = 0; flashMat.opacity = 0; }
+    if(evD > 6.5) OBS_AVOID.forEach(o=>{ o._done = false; });
+  }
+  botGlow.position.set(robotPos.x, 0.02, robotPos.z);
+  botShadow.position.set(robotPos.x, 0.015, robotPos.z);
+  botShadow.rotation.z = -heading;
+
+  // ---- 激光扫描 ----
+  sweepAngle += dt * 6.0;
+  scanFan.rotation.z = -sweepAngle;
+  const half = 0.28;
+  for(let i=0;i<NRAY;i++){
+    const a = i/NRAY * Math.PI*2;
+    // 伪障碍：靠近墙/柱时半径收缩
+    let r = LIDAR_R;
+    const wx = robotPos.x + Math.cos(a)*r, wz = robotPos.z + Math.sin(a)*r;
+    if(Math.abs(wx) > W/2-0.4 || Math.abs(wz) > D/2-0.4) r *= 0.72;
+    for(const g of pillars){
+      const ddx = g.position.x-robotPos.x, ddz = g.position.z-robotPos.z;
+      const ang = Math.atan2(ddz, ddx);
+      const da = Math.abs(((ang-a+Math.PI*3)%(Math.PI*2))-Math.PI);
+      const dd = Math.hypot(ddx,ddz);
+      if(da < 0.05 && dd < r) r = Math.max(0.8, dd-0.6);
+    }
+    rayPos[i*3]   = Math.cos(a)*r;
+    rayPos[i*3+1] = 0.52;
+    rayPos[i*3+2] = Math.sin(a)*r;
+  }
+  rayGeo.attributes.position.needsUpdate = true;
+  sweepPos[0]=0; sweepPos[1]=0.52; sweepPos[2]=0;
+  sweepPos[3]=Math.cos(-sweepAngle)*LIDAR_R;
+  sweepPos[4]=0.52;
+  sweepPos[5]=Math.sin(-sweepAngle)*LIDAR_R;
+  sweepGeo.attributes.position.needsUpdate = true;
+
+  // ---- 行人 ----
+  peds.forEach(p=>{
+    if(p.axis === 'z'){
+      p.z += p.dir * p.spd * dt;
+      const lo = Math.min(p.x0,p.x1), hi = Math.max(p.x0,p.x1);
+      if(p.z > hi){ p.z = hi; p.dir = -1; }
+      if(p.z < lo){ p.z = lo; p.dir = 1; }
+    } else {
+      p.x += p.dir * p.spd * dt;
+      const lo = Math.min(p.x0,p.x1), hi = Math.max(p.x0,p.x1);
+      if(p.x > hi){ p.x = hi; p.dir = -1; }
+      if(p.x < lo){ p.x = lo; p.dir = 1; }
+    }
+    p.obj.position.set(p.x, 0, p.z);
+    p.obj.rotation.y = p.axis==='z'
+      ? (p.dir>0 ? 0 : Math.PI)
+      : (p.dir>0 ? Math.PI/2 : -Math.PI/2);
+    p.sh.position.set(p.x, 0.014, p.z);
+    const ph = p.phase + simT * p.spd * 5.4;
+    const sw = Math.sin(ph) * 0.55;
+    const U = p.obj.userData;
+    U.legs[0].rotation.x = sw;  U.legs[1].rotation.x = -sw;
+    U.arms[0].rotation.x = -sw*0.75; U.arms[1].rotation.x = sw*0.75;
+    p.obj.position.y = Math.abs(Math.sin(ph))*0.022;
+  });
+
+  // ---- 行驶车辆 ----
+  movers.forEach(m=>{
+    m.x += m.dir * m.speed * dt;
+    if(m.dir > 0 && m.x >  W/2-3) m.x = -W/2+3;
+    if(m.dir < 0 && m.x < -W/2+3) m.x =  W/2-3;
+    m.obj.position.set(m.x, 0, m.z);
+    m.sh.position.set(m.x, 0.013, m.z);
+  });
+
+  // ---- 动态效果 ----
+  beacon.material.emissiveIntensity = 2.0 + Math.sin(simT*7)*1.6;
+  water.material.opacity = 0.84 + Math.sin(simT*1.8)*0.05;
+  ripples.forEach((rp,i)=>{
+    const t2 = ((simT*0.45 + rp.userData.ph) % 1.0);
+    const sc = 0.9 + t2*1.9;
+    rp.scale.set(sc, sc*0.62, 1);
+    rp.material.opacity = 0.34 * (1 - t2);
+  });
+  puffs.forEach((p,i)=>{
+    const cyc = (simT*0.32 + i*0.17) % 2.4;
+    p.position.y = 0.30 + cyc;
+    p.material.opacity = p.userData.base * (1 - cyc/2.4);
+    p.position.x += Math.sin(simT*0.6 + p.userData.ph)*0.0016;
+    p.position.z += Math.cos(simT*0.5 + p.userData.ph)*0.0012;
+  });
+  const nearSmoke = Math.hypot(robotPos.x+9.6, robotPos.z-2.1) < 6.5;
+  smokeLight.intensity += ((nearSmoke?6:0) - smokeLight.intensity) * Math.min(1, dt*3);
+
+  // ---- HUD ----
+  if(playing) simT += dt;
+  document.getElementById('simt').textContent = simT.toFixed(1);
+  document.getElementById('st-speed').textContent = curSpeed.toFixed(2) + ' m/s';
+  batt = Math.max(20, 92 - simT*0.02);
+  document.getElementById('st-batt').textContent = batt.toFixed(0) + '%';
+  document.getElementById('prog').style.width = ((ri/ROUTE.length)*100).toFixed(0) + '%';
+  if(risk>0 && phase==='move' && ri>0 && !ROUTE[ri].risk) {
+    // 风险缓慢回落
+  }
+
+  updateCamera(raw);
+  renderer.render(scene, camera);
+}
+
+/* ============ 交互 ============ */
+document.getElementById('bPlay').onclick = function(){
+  playing = !playing;
+  this.textContent = playing ? '暂停' : '播放';
+  this.classList.toggle('on', playing);
+};
+const SPEEDS=[1,2,4];
+let spIdx=0;
+document.getElementById('bSpeed').onclick = function(){
+  spIdx = (spIdx+1)%3; speedMul = SPEEDS[spIdx];
+  this.textContent = speedMul + '×';
+  this.classList.toggle('on', speedMul>1);
+};
+const CAMS=[['follow','跟随视角'],['fpv','机器人视角'],['top','俯视全景']];
+let camIdx=0;
+document.getElementById('bCam').onclick = function(){
+  camIdx=(camIdx+1)%3; camMode=CAMS[camIdx][0];
+  this.textContent = CAMS[camIdx][1];
+};
+document.getElementById('bLamp').onclick = function(){
+  lampBoost=!lampBoost;
+  keyLights.forEach(l=> l.intensity = lampBoost? 6.0 : 3.2);
+  scene.fog.density = lampBoost? 0.0075 : 0.0135;
+  renderer.toneMappingExposure = lampBoost? 0.88 : 0.66;
+  this.classList.toggle('on', lampBoost);
+};
+document.getElementById('bFull').onclick = ()=>{
+  if(!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+  else document.exitFullscreen?.();
+};
+addEventListener('resize', ()=>{
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+/* ============ 阴影 ============ */
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const sun = new THREE.DirectionalLight(0xc9d8e8, 0.26);
+sun.position.set(14, 24, 12);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048,2048);
+sun.shadow.camera.left = -34; sun.shadow.camera.right = 34;
+sun.shadow.camera.top = 26;   sun.shadow.camera.bottom = -26;
+sun.shadow.camera.near = 1;   sun.shadow.camera.far = 70;
+sun.shadow.bias = -0.0018;
+sun.shadow.radius = 2.5;
+scene.add(sun);
+
+/* ============ 地面油污贴花 ============ */
+const stainMat = new THREE.MeshBasicMaterial({map:texStain, transparent:true, depthWrite:false, opacity:0.55});
+for(let i=0;i<16;i++){
+  const st = new THREE.Mesh(new THREE.PlaneGeometry(1,1), stainMat);
+  st.rotation.x = -Math.PI/2;
+  st.rotation.z = Math.random()*Math.PI;
+  const sc = 1.6+Math.random()*3.4;
+  st.scale.set(sc, sc*(0.5+Math.random()*0.6), 1);
+  st.position.set((Math.random()-0.5)*(W-6), 0.008, (Math.random()-0.5)*(D-6));
+  scene.add(st);
+}
+
+/* ============ 墙面污渍 ============ */
+const stainWallMat = new THREE.MeshBasicMaterial({map:texStain, transparent:true, depthWrite:false, opacity:0.5, color:0x2a2f36});
+for(let i=0;i<14;i++){
+  const sw = new THREE.Mesh(new THREE.PlaneGeometry(1,1), stainWallMat);
+  const sc = 1.4+Math.random()*2.6;
+  sw.scale.set(sc, sc*0.8, 1);
+  const side = (Math.random()*4)|0;
+  if(side===0){ sw.position.set((Math.random()-0.5)*(W-4), 0.8+Math.random()*1.4, -D/2+0.16); }
+  else if(side===1){ sw.position.set((Math.random()-0.5)*(W-4), 0.8+Math.random()*1.4, D/2-0.16); sw.rotation.y = Math.PI; }
+  else if(side===2){ sw.position.set(-W/2+0.16, 0.8+Math.random()*1.4, (Math.random()-0.5)*(D-4)); sw.rotation.y = Math.PI/2; }
+  else { sw.position.set(W/2-0.16, 0.8+Math.random()*1.4, (Math.random()-0.5)*(D-4)); sw.rotation.y = -Math.PI/2; }
+  scene.add(sw);
+}
+
+/* ============ 地面轮胎印 ============ */
+const tyreMarkMat = new THREE.MeshBasicMaterial({color:0x14171b, transparent:true, opacity:0.22, depthWrite:false});
+for(const lz of LANES){
+  for(const off of [-0.78, 0.78]){
+    const tm = new THREE.Mesh(new THREE.PlaneGeometry(W-6, 0.26), tyreMarkMat);
+    tm.rotation.x = -Math.PI/2;
+    tm.position.set(0, 0.009, lz+off);
+    scene.add(tm);
+  }
+}
+
+/* ============ 启动 ============ */
+placeCars();
+
+/* 用场景自身烘焙环境反射（让车漆映出灯管与柱子） */
+try{
+  const cubeRT = new THREE.WebGLCubeRenderTarget(256);
+  cubeRT.texture.encoding = THREE.sRGBEncoding;
+  const cubeCam = new THREE.CubeCamera(0.5, 140, cubeRT);
+  cubeCam.position.set(0, 1.75, -3.5);
+  const _exp = renderer.toneMappingExposure;
+  renderer.toneMappingExposure = 0.34;
+  cubeCam.update(renderer, scene);
+  renderer.toneMappingExposure = _exp;
+  scene.environment = cubeRT.texture;
+  scene.traverse(o=>{
+    if(o.isMesh && o.material && o.material.envMapIntensity !== undefined){
+      o.material.needsUpdate = true;
+    }
+  });
+}catch(e){ console.warn('env bake skipped', e); }
+scene.traverse(o=>{
+  if(o.isMesh && o.material && o.material.type !== 'MeshBasicMaterial'){
+    o.castShadow = true; o.receiveShadow = true;
+  }
+});
+floor.receiveShadow = true;
+setRisk(0);
+addLog('先验地图加载完成，开始巡检','');
+document.getElementById('st-poi').textContent = 'P01';
+camera.position.set(robotPos.x-3.5, 1.80, robotPos.z);
+window.__sim = {
+  tp:(x,z,i,ph)=>{ robotPos.set(x,0,z); if(i!==undefined) ri=i; if(ph) phase=ph; },
+  st:()=>({ri,phase,simT:+simT.toFixed(1),risk}),
+  freeze:(v)=>{ freeze = !!v; },
+  step:(d)=>{ window.__stepDt = d; },
+  pose:()=>({x:robotPos.x, z:robotPos.z, h:heading, d:dodgeSmooth, ph:phase}),
+  reset:()=>{ ri=0; phase='move'; stopTimer=0; dodgeSmooth=0; simT=0; robotPos.set(ROUTE[0].x,0,ROUTE[0].z);
+              heading=Math.PI/2; risk=0; setRisk(0); logs.length=0; logList.innerHTML='';
+              pois.forEach(p=>{p.done=false;p.alarm=false;
+                p.ring.material.color.setHex(0x8899aa);p.inner.material.color.setHex(0x2f7d5a);});
+              camera.position.set(robotPos.x-3.5,1.80,robotPos.z);
+              camTarget.set(robotPos.x,0.6,robotPos.z); },
+  cam:(m)=>{ camMode=m; }
+};
+camTarget.set(robotPos.x, 0.7, robotPos.z);
+animate();
+</script>
+</body>
+</html>
