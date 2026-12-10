@@ -637,6 +637,7 @@ function mergeGeos(geos){
 const PALETTE = [0x8e2f2f,0x1c3054,0x24272c,0xa9adb4,0x1f4234,0x5a5d63,
                  0x6b3a20,0x101317,0x7c848d,0x47212f,0x274257,0x8a8378];
 let carCount = 0;
+const CAR_BOXES = [];
 function placeCars(){
   const shared = new Map();   // 材质 -> 几何数组（跨车合并）
   for(let r=0;r<ROWS.length;r++){
@@ -666,6 +667,7 @@ function placeCars(){
         }
       });
       carCount++;
+      CAR_BOXES.push({x: car.position.x, z: car.position.z, hw: S.wid/2, hl: S.len/2, tag:'P'+r+'_'+i});
 
       const sh = new THREE.Mesh(shadowGeo, shadowMat);
       sh.rotation.x = -Math.PI/2;
@@ -863,17 +865,17 @@ function makePuddleTex(){
   x.restore();
   const t=new THREE.CanvasTexture(c); t.anisotropy=4; return t;
 }
-const water = new THREE.Mesh(new THREE.PlaneGeometry(2.9, 2.0),
+const water = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 1.45),
   new THREE.MeshBasicMaterial({map:makePuddleTex(), transparent:true, opacity:0.98, depthWrite:false}));
 water.rotation.x = -Math.PI/2;
-water.position.set(-5.7, 0.017, -12.05);
+water.position.set(-5.7, 0.017, -12.0);
 scene.add(water);
 
 // 湿痕（水洼外扩散的深色）
 const wet = new THREE.Mesh(new THREE.CircleGeometry(1.0, 48),
   new THREE.MeshBasicMaterial({map:texStain, transparent:true, opacity:0.85, depthWrite:false}));
-wet.rotation.x = -Math.PI/2; wet.scale.set(1.65,1.15,1);
-wet.position.set(-5.7, 0.012, -12.05);
+wet.rotation.x = -Math.PI/2; wet.scale.set(1.15,0.85,1);
+wet.position.set(-5.7, 0.012, -12.0);
 scene.add(wet);
 
 // 水面灯管倒影
@@ -881,8 +883,8 @@ const waterGlint = new THREE.Mesh(new THREE.PlaneGeometry(1,1),
   new THREE.MeshBasicMaterial({map:texGlow, transparent:true, opacity:0.85,
     depthWrite:false, blending:THREE.AdditiveBlending}));
 waterGlint.rotation.x = -Math.PI/2;
-waterGlint.scale.set(1.95, 0.95, 1);
-waterGlint.position.set(-5.7, 0.019, -12.3);
+waterGlint.scale.set(1.35, 0.70, 1);
+waterGlint.position.set(-5.7, 0.019, -12.15);
 scene.add(waterGlint);
 
 // 波纹环
@@ -976,22 +978,25 @@ function buildPerson(shirt, pants, hairCol){
 }
 
 const OBS_AVOID = [
-  {x:-5.7,  z:-12.05, r:1.3, label:'water'},
+  {x:-5.7,  z:-12.0, r:0.95, label:'water'},
   {x:13.6,  z:-11.1, r:1.7, label:'carton'},
   {x:-9.6,  z:  3.2, r:1.6, label:'smoke'},
 ];
 const OBS_BY_LABEL = {
-  P14:{x:-5.7, z:-12.05, y:0.05, pitch:0.95},
+  P14:{x:-5.7, z:-12.0, y:0.05, pitch:0.95},
   P05:{x:13.6, z:-11.1, y:0.55, pitch:0.42},
   P09:{x:-9.6, z:  3.2, y:0.30, pitch:0.40},
 };
 
 const PED_DEFS = [
-  {x:-14, x0:-19, x1:17, z:-12.55, spd:1.18, dir: 1, shirt:0x36527d, pants:0x22262e},
-  {x: 13, x0: 17, x1:-17, z: 4.95, spd:0.96, dir:-1, shirt:0x8a3b38, pants:0x2a2b31},
-  {x: -3, x0:-15, x1:15, z:-12.85, spd:1.34, dir: 1, shirt:0x2f6b4c, pants:0x1e242c},
-  {x:  6, x0: 14, x1:-18, z: 5.15, spd:1.06, dir:-1, shirt:0xa8863a, pants:0x2b2f38},
-  {x:2.0, x0:-11.6, x1:-7.9, z:-11.6, spd:0.80, dir:1, axis:'z', shirt:0x2d5f73, pants:0x1f232a},
+  // A-B 通道人行道（z≈-12.0，距车位车头 1.1m 以上），相向两条横向错开
+  {x:-16, x0:-24, x1:16,  z:-12.15, spd:1.05, dir: 1, shirt:0x36527d, pants:0x22262e},
+  {x: 12, x0: 16, x1:-24, z:-11.72, spd:0.92, dir:-1, shirt:0x8a3b38, pants:0x2a2b31},
+  // B-C 通道人行道（z≈5.2，距车位车头 0.9m 以上）
+  {x: -6, x0:-15, x1:15,  z: 5.02, spd:1.10, dir: 1, shirt:0x2f6b4c, pants:0x1e242c},
+  {x:  8, x0: 14, x1:-18, z: 5.46, spd:0.88, dir:-1, shirt:0xa8863a, pants:0x2b2f38},
+  // 横穿行人：只在机器人路径与车位之间往返，不进入行驶车道
+  {x:2.0, x0:-12.75, x1:-11.60, z:-11.9, spd:0.62, dir:1, axis:'z', shirt:0x2d5f73, pants:0x1f232a},
 ];
 const peds = PED_DEFS.map(d=>{
   const obj = buildPerson(d.shirt, d.pants);
@@ -1010,7 +1015,7 @@ function addMover(laneZ, dir, speed, color){
   const car = buildCar('sedan', color);
   car.rotation.y = dir>0 ? Math.PI/2 : -Math.PI/2;
   scene.add(car);
-  const sh = new THREE.Mesh(new THREE.PlaneGeometry(2.4,4.6),
+  const sh = new THREE.Mesh(new THREE.PlaneGeometry(4.6,2.4),
     new THREE.MeshBasicMaterial({map:texShadow, transparent:true, depthWrite:false, opacity:0.75}));
   sh.rotation.x = -Math.PI/2; scene.add(sh);
   movers.push({obj:car, sh, x: dir>0 ? -W/2+4 : W/2-4, z:laneZ, dir, speed});
@@ -1107,7 +1112,7 @@ function animate(){
         const along   = dxp*fx2 + dzp*fz2;              // 前方距离
         const lateral = Math.abs(dxp*fz2 - dzp*fx2);    // 横向偏移
         if(along > 0.1 && along < 4.2 && lateral < 0.95){
-          avoid = Math.min(avoid, 0.20);
+          avoid = Math.min(avoid, 0.12);
         }
       };
       peds.forEach(p=>chk(p.obj.position.x, p.obj.position.z));
@@ -1134,7 +1139,7 @@ function animate(){
         const sgn = (robotPos.z >= ob.z) ? 1 : -1;                // 锁定一侧，不跨中线
         offZ += sgn * (ob.r + 1.05) * w;
       }
-      offZ = Math.max(-0.95, Math.min(0.92, offZ));
+      offZ = Math.max(-0.85, Math.min(0.35, offZ));
       dodgeSmooth += (offZ - dodgeSmooth) * Math.min(1, dt*1.9);
       if(Math.abs(dodgeSmooth) > 0.03){
         if(!nearObs) setState('绕行避障');
@@ -1276,6 +1281,20 @@ function animate(){
 
   // ---- 行人 ----
   peds.forEach(p=>{
+    // ---- 前方阻挡检测：遇到机器人 / 车辆 / 其他行人就停下等待，避免互相穿模 ----
+    const dxf = p.axis==='z' ? 0 : p.dir;
+    const dzf = p.axis==='z' ? p.dir : 0;
+    const blockedBy = (ox, oz, rad)=>{
+      const ddx = ox - p.x, ddz = oz - p.z;
+      const along = ddx*dxf + ddz*dzf;
+      const lat   = Math.abs(ddx*dzf - ddz*dxf);
+      return along > 0.05 && along < 1.5 && lat < rad;
+    };
+    let blocked = false;
+    if(blockedBy(robotPos.x, robotPos.z, 0.85)) blocked = true;
+    if(!blocked) for(const m of movers){ if(blockedBy(m.x, m.z, 1.4)) { blocked = true; break; } }
+    if(!blocked) for(const q of peds){ if(q !== p && blockedBy(q.x, q.z, 0.75)) { blocked = true; break; } }
+    if(blocked){ p.obj.position.set(p.x, 0, p.z); p.sh.position.set(p.x, 0.014, p.z); return; }
     if(p.axis === 'z'){
       p.z += p.dir * p.spd * dt;
       const lo = Math.min(p.x0,p.x1), hi = Math.max(p.x0,p.x1);
@@ -1302,7 +1321,25 @@ function animate(){
 
   // ---- 行驶车辆 ----
   movers.forEach(m=>{
-    m.x += m.dir * m.speed * dt;
+    // ---- 同车道礼让：前方有行人/机器人/其他车辆则减速，近距离停车 ----
+    let mv = m.speed;
+    const chkAhead = (ox, oz)=>{
+      const along = (ox - m.x) * m.dir;
+      const lat   = Math.abs(oz - m.z);
+      return (along > 0 && lat < 2.9) ? along : 999;
+    };
+    const aR = chkAhead(robotPos.x, robotPos.z);
+    if(aR < 5.0) mv = 0; else if(aR < 11.0) mv = Math.min(mv, m.speed*0.4);
+    for(const p of peds){
+      const a = chkAhead(p.x, p.z);
+      if(a < 4.5) mv = 0; else if(a < 9.5) mv = Math.min(mv, m.speed*0.45);
+    }
+    for(const o of movers){
+      if(o === m) continue;
+      const a = chkAhead(o.x, o.z);
+      if(a < 6.0) mv = Math.min(mv, m.speed*0.5);
+    }
+    m.x += m.dir * mv * dt;
     if(m.dir > 0 && m.x >  W/2-3) m.x = -W/2+3;
     if(m.dir < 0 && m.x < -W/2+3) m.x =  W/2-3;
     m.obj.position.set(m.x, 0, m.z);
